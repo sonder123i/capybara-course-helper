@@ -4,7 +4,7 @@
 > 自 1.0.68 起，每个版本的更新日志以 `release-notes/vX.Y.Z.md` 为唯一数据源，由 CI 扇出到本文件、GitHub Release 与应用内更新提示。
 > 1.0.67 未发布：该 tag 的流水线在版本号校验步骤失败，未产出任何 Release，内容顺延至 1.0.68。
 
-## [2.0.4] - 2026-11-30
+## [2.0.4] - 2026-11-30（未发布，流水线单测竞态失败，内容顺延至 2.0.5）
 
 - fix(academic): 更新全站切换 HTTPS 的学校条目配置，并在通用正方插件遭遇 `UNTRUSTED_URL` 时自动探测同域同端口（或 80→443）HTTPS 重定向并升级保存配置后重试登录；`SessionRenewer` 静默恢复时亦同步持久化升级结果
 - fix(network): 新增共享 `PluginFallbackDns` 与发包前多地址握手看门狗（8s，探测 2s），保留 OkHttp `ConnectionPool` 连接复用并对近期失败的 IPv6/IPv4 地址跨请求降权 5 分钟；`PluginJsBudgetDispatcher` 改为仅累计 QuickJS 单线程活跃执行耗时，排除 `Dispatchers.IO` 网络等待避免误报 `TIMEOUT`

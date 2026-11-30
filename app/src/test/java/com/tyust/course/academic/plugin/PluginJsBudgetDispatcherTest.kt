@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicLong
 class PluginJsBudgetDispatcherTest {
     @Test
     fun `suspended IO wait does not consume active JS execution budget`() = runBlocking {
-        val executor = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val rawExecutor = Executors.newSingleThreadExecutor()
+        val executor = rawExecutor.asCoroutineDispatcher()
         try {
             val clockNanos = AtomicLong(0L)
             val budget = PluginJsBudgetDispatcher(executor, clockNanos::get)
@@ -24,6 +25,9 @@ class PluginJsBudgetDispatcherTest {
                 clockNanos.addAndGet(50_000_000L)
                 // Simulate a 30s network fallback wait on Dispatchers.IO.
                 withContext(Dispatchers.IO) {
+                    // Drain the single-threaded JS executor so exit() has recorded the suspension
+                    // before the simulated I/O wait advances the fake clock on another thread.
+                    rawExecutor.submit {}.get()
                     clockNanos.addAndGet(30_000_000_000L)
                 }
                 // Simulate 45ms of JS HTML parsing after the response arrives.
