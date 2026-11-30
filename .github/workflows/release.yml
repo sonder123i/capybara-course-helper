@@ -426,10 +426,9 @@ jobs:
             exit 1
           fi
 
-          # 主下载地址必须是真实可用的：Gitee 附件对 100MB 以上的包直接拒收，
-          # 指向它只会让 1.x 的「检查更新」拿到 404（v2.0.2 线上事故）。
-          DOWNLOAD_URL="https://github.com/sonder123i/capybara-course-helper/releases/download/${TAG}/app-arm64-v8a-release.apk"
-          MIRROR_URL="https://github.com/sonder123i/capybara-course-helper/releases/download/${TAG}/app-release.apk"
+          # 1.x 与官网主下优先走 Gitee arm64 分包（92MB，国内满速）；GitHub arm64 作备源自动兜底。
+          DOWNLOAD_URL="https://gitee.com/sonder123i/capybara-course-helper/releases/download/${TAG}/capybara-${VERSION_NAME}-arm64.apk"
+          MIRROR_URL="https://github.com/sonder123i/capybara-course-helper/releases/download/${TAG}/app-arm64-v8a-release.apk"
 
           jq -n \
             --argjson vc "$VERSION_CODE" \
@@ -621,16 +620,18 @@ jobs:
               echo "APK asset already exists (ID: $EXISTING_ASSET), skipping upload"
             else
               echo "Uploading APK..."
-              UPLOAD_RESPONSE=$(curl -s --max-time 2400 -X POST \
+              if UPLOAD_RESPONSE=$(curl -s --max-time 2400 -X POST \
                 "https://gitee.com/api/v5/repos/sonder123i/capybara-course-helper/releases/${RELEASE_ID}/attach_files" \
                 -F "access_token=${GITEE_TOKEN}" \
-                -F "file=@${APK_FILE}")
-              UPLOAD_URL=$(echo "$UPLOAD_RESPONSE" | jq -r '.browser_download_url // empty')
-              if [ -n "$UPLOAD_URL" ]; then
-                echo "APK uploaded: $UPLOAD_URL"
+                -F "file=@${APK_FILE}"); then
+                UPLOAD_URL=$(echo "$UPLOAD_RESPONSE" | jq -r '.browser_download_url // empty')
+                if [ -n "$UPLOAD_URL" ]; then
+                  echo "APK uploaded: $UPLOAD_URL"
+                else
+                  echo "::warning::Gitee APK upload returned unexpected response: $UPLOAD_RESPONSE"
+                fi
               else
-                echo "WARNING: Upload response:"
-                echo "$UPLOAD_RESPONSE" | jq .
+                echo "::warning::Gitee APK upload timed out or failed (curl=$?); continuing manifest sync."
               fi
             fi
           else
@@ -641,19 +642,22 @@ jobs:
           echo ""
           echo "--- Step 3: Update version.json ---"
 
-          DOWNLOAD_URL="https://gitee.com/sonder123i/capybara-course-helper/releases/download/${TAG}/app-release.apk"
+          DOWNLOAD_URL="https://gitee.com/sonder123i/capybara-course-helper/releases/download/${TAG}/capybara-${VERSION_NAME}-arm64.apk"
+          MIRROR_URL="https://github.com/sonder123i/capybara-course-helper/releases/download/${TAG}/app-arm64-v8a-release.apk"
 
           VERSION_JSON=$(jq -n \
             --argjson vc "$VERSION_CODE" \
             --arg vn "$VERSION_NAME" \
             --arg rn "${RELEASE_NOTES}" \
             --arg du "$DOWNLOAD_URL" \
+            --arg mu "$MIRROR_URL" \
             '{
               versionCode: ($vc | tonumber),
               versionName: $vn,
               releaseNotes: $rn,
               downloadUrl: $du,
-              forceUpdate: true
+              mirrorUrl: $mu,
+              forceUpdate: false
             }')
 
           echo "version.json content:"
@@ -696,6 +700,7 @@ jobs:
       # 应用内更新的备用源走 Gitee raw（raw/main/docs/update/stable.json），
       # 与 version.json 一样经 contents API 写入 main 分支。
       - name: Sync Update Manifest to Gitee
+        if: always() && needs.build.result == 'success'
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           TAG: ${{ needs.build.outputs.release_tag }}
@@ -708,11 +713,14 @@ jobs:
           PAYLOAD=$(jq -n --arg token "$GITEE_TOKEN" --arg msg "release: 更新清单 ${TAG}" \
             --arg content "$MANIFEST_B64" '{access_token: $token, message: $msg, content: $content, branch: "main"}')
           if echo "$EXISTING" | jq -e '.sha' > /dev/null 2>&1; then
+            METHOD="PUT"
             PAYLOAD=$(echo "$PAYLOAD" | jq --arg sha "$(echo "$EXISTING" | jq -r '.sha')" '. + {sha: $sha}')
+          else
+            METHOD="POST"
           fi
-          RESULT=$(curl -s -X PUT "https://gitee.com/api/v5/repos/sonder123i/capybara-course-helper/contents/docs/update/stable.json" \
+          RESULT=$(curl -s -X "$METHOD" "https://gitee.com/api/v5/repos/sonder123i/capybara-course-helper/contents/docs/update/stable.json" \
             -H "Content-Type: application/json" -d "$PAYLOAD")
-          echo "manifest sync: $(echo "$RESULT" | jq -r '.content.path // .message // "done"')"
+          echo "manifest sync ($METHOD): $(echo "$RESULT" | jq -r '.content.path // .message // "done"')"
 
 
       # Gitee 投递校验降级为提示：2.x 的包超过其 100MB 附件上限，附件注定不存在；

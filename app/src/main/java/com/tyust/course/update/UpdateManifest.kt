@@ -184,9 +184,9 @@ object UpdateManifestVerifier {
             url.port == 443 && url.host in ALLOWED_UPDATE_HOSTS
     }
 
-    /** 更新与公告相关网络仅允许自建端点：本仓库 Pages、Gitee 镜像与双仓 Release 资产域。 */
+    /** 更新与公告相关网络仅允许自建端点：本仓库 Pages、Gitee 镜像/直链域与双仓 Release 资产域。 */
     private val ALLOWED_UPDATE_HOSTS = setOf("sonder123i.github.io",
-        "gitee.com", "raw.giteeusercontent.com", "attachments.gitee.com",
+        "gitee.com", "raw.giteeusercontent.com", "attachments.gitee.com", "foruda.gitee.com",
         "github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com",
         "objects.githubusercontent.com")
 

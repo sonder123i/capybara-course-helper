@@ -7,16 +7,19 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ProtocolException
 import java.net.Proxy
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlin.concurrent.thread
 import okhttp3.Call
 import okhttp3.Connection
 import okhttp3.Dns
@@ -313,6 +316,158 @@ class PluginConnectFallbackSafetyTest {
             assertNotSame(call.timeout(), clone.timeout())
             clone.execute().use { assertEquals("clone", it.body!!.string()) }
             assertEquals(2, fixture.server.requestCount)
+        }
+    }
+
+    @Test
+    fun `fallback connection using PluginFallbackDns is reused across consecutive calls`() {
+        val server = MockWebServer()
+        server.start(ipv4, 0)
+        val dns = PluginFallbackDns(dns(listOf(spare, ipv4)))
+        val client = client(dns)
+        val connections = mutableListOf<Connection>()
+        val listener = object : EventListener() {
+            override fun connectionAcquired(call: Call, connection: Connection) {
+                connections += connection
+            }
+        }
+        try {
+            val request = Request.Builder().url("http://plugin-safety.test:${server.port}/").build()
+            repeat(2) {
+                server.enqueue(MockResponse().setBody("ok-$it"))
+                PluginConnectFallbackCall(
+                    client,
+                    listener,
+                    request,
+                    PluginConnectFallback.MAX_ATTEMPTS,
+                    handshakeTimeoutMillis = 500L,
+                ).execute().use { response ->
+                    assertEquals("ok-$it", response.body!!.string())
+                }
+            }
+            assertEquals(2, server.requestCount)
+            assertEquals(0, server.takeRequest(1, TimeUnit.SECONDS)!!.sequenceNumber)
+            assertEquals(1, server.takeRequest(1, TimeUnit.SECONDS)!!.sequenceNumber)
+            assertEquals(2, connections.size)
+            assertSame("Fallback connection must share ConnectionPool identity", connections[0], connections[1])
+        } finally {
+            client.connectionPool.evictAll()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `PluginFallbackDns demotes failed address across consecutive fresh connections`() {
+        val server = MockWebServer()
+        server.start(ipv4, 0)
+        val dns = PluginFallbackDns(dns(listOf(spare, ipv4)))
+        val client = client(dns)
+        val attempts = mutableListOf<InetAddress>()
+        val listener = object : EventListener() {
+            override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                attempts += inetSocketAddress.address
+            }
+        }
+        try {
+            val request = Request.Builder().url("http://plugin-safety.test:${server.port}/").build()
+            repeat(2) {
+                server.enqueue(MockResponse().setHeader("Connection", "close").setBody("ok-$it"))
+                PluginConnectFallbackCall(
+                    client,
+                    listener,
+                    request,
+                    PluginConnectFallback.MAX_ATTEMPTS,
+                    handshakeTimeoutMillis = 500L,
+                ).execute().use { response ->
+                    assertEquals("ok-$it", response.body!!.string())
+                }
+            }
+            assertEquals(listOf(spare, ipv4, ipv4), attempts)
+        } finally {
+            client.connectionPool.evictAll()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `pre-send tls handshake timeout falls back before full readTimeout when multiple addresses exist`() {
+        TlsFixture(trusted = true, addresses = listOf(spare, ipv4)).use { fixture ->
+            val silentServer = ServerSocket(0, 2, ipv4)
+            val heldSockets = Collections.synchronizedList(mutableListOf<Socket>())
+            thread(isDaemon = true) {
+                try {
+                    while (!silentServer.isClosed) {
+                        heldSockets += silentServer.accept()
+                    }
+                } catch (_: IOException) {
+                }
+            }
+            try {
+                val dns = PluginFallbackDns(dns(listOf(spare, ipv4)))
+                val attempts = mutableListOf<InetAddress>()
+                val listener = object : EventListener() {
+                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+                        attempts += inetSocketAddress.address
+                    }
+                }
+                val hangingTlsFactory = object : SocketFactory() {
+                    override fun createSocket(): Socket = object : Socket() {
+                        override fun connect(endpoint: SocketAddress, timeout: Int) {
+                            val target = if ((endpoint as InetSocketAddress).address == spare) {
+                                InetSocketAddress(ipv4, silentServer.localPort)
+                            } else {
+                                endpoint
+                            }
+                            super.connect(target, timeout)
+                        }
+                    }
+                    override fun createSocket(host: String, port: Int) = error("unsupported")
+                    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) = error("unsupported")
+                    override fun createSocket(host: InetAddress, port: Int) = error("unsupported")
+                    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int) = error("unsupported")
+                }
+                val client = fixture.client.newBuilder()
+                    .dns(dns)
+                    .socketFactory(hangingTlsFactory)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .callTimeout(10, TimeUnit.SECONDS)
+                    .build()
+                fixture.server.enqueue(MockResponse().setBody("secure-after-fallback"))
+                val start = System.nanoTime()
+                PluginConnectFallbackCall(
+                    client,
+                    listener,
+                    fixture.request,
+                    PluginConnectFallback.MAX_ATTEMPTS,
+                    handshakeTimeoutMillis = 150L,
+                ).execute().use { response ->
+                    assertEquals("secure-after-fallback", response.body!!.string())
+                }
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                assertTrue("Expected handshake fallback in <2000ms, took ${elapsedMs}ms", elapsedMs < 2_000)
+                assertEquals(listOf(spare, ipv4), attempts)
+            } finally {
+                try { silentServer.close() } catch (_: IOException) {}
+                synchronized(heldSockets) {
+                    heldSockets.forEach { socket -> try { socket.close() } catch (_: IOException) {} }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `single address host ignores handshakeTimeoutMillis and uses full readTimeout`() {
+        Fixture(listOf(ipv4)).use { fixture ->
+            fixture.server.enqueue(MockResponse().setHeadersDelay(250, TimeUnit.MILLISECONDS).setBody("slow-ok"))
+            PluginConnectFallbackCall(
+                fixture.client,
+                EventListener.NONE,
+                fixture.request,
+                PluginConnectFallback.MAX_ATTEMPTS,
+                handshakeTimeoutMillis = 50L,
+            ).execute().use { response ->
+                assertEquals("slow-ok", response.body!!.string())
+            }
         }
     }
 

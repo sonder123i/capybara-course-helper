@@ -52,7 +52,7 @@ object AcademicDetection {
                 ?: SchoolConfig("detection", "", address.domain, address.protocol)
             probe.domain = address.domain; probe.protocol = address.protocol; probe.basePath = address.basePath
             val session = AcademicSession(AcademicSessionKey(probe.id, "address-detection"), probe.fullBasePath)
-            val transport = AcademicHttpTransport(probe, session)
+            val transport = AcademicHttpTransport.fallbackTransport(probe, session, handshakeTimeoutMillis = 2_000L)
             try {
                 for (url in urls) {
                     val page = try { withTimeoutOrNull(5_000) { transport.get(url) } }

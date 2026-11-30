@@ -17,8 +17,9 @@ internal object PluginHttpClients {
             operation.epoch.toString(), PluginAuthScope.origin(url)).joinToString("\u0000")
         val base = clients.getOrPut(key) {
             OkHttpClient.Builder().connectionPool(ConnectionPool(3, 30, TimeUnit.SECONDS))
+                .dns(PluginFallbackDns())
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-                .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
+                .connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
         }
         while (clients.size > 16) {
             val oldest = clients.entries.iterator(); val entry = oldest.next(); oldest.remove(); entry.value.connectionPool.evictAll()
@@ -30,7 +31,13 @@ internal object PluginHttpClients {
         // 本发行版切断作者后端：任何插件作用域都不得访问 *.hidisiwa.xyz。
         if (url.host.endsWith("hidisiwa.xyz"))
             throw PluginException(PluginErrorCode.NETWORK_RETRYABLE, "本发行版未接入插件后端服务")
-        return PluginConnectFallbackCall(client(operation, url, cookies), Trace(operation), request, PluginConnectFallback.MAX_ATTEMPTS)
+        return PluginConnectFallbackCall(
+            client(operation, url, cookies),
+            Trace(operation),
+            request,
+            PluginConnectFallback.MAX_ATTEMPTS,
+            PluginConnectFallback.HANDSHAKE_TIMEOUT_MILLIS,
+        )
     }
     @Synchronized fun clearPlugin(id: String) {
         val iterator = clients.entries.iterator()

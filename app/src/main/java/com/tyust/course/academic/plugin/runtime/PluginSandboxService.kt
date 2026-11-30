@@ -55,13 +55,13 @@ class PluginSandboxService : Service() {
         }
         stage("engine_initializing")
         val start = android.os.SystemClock.elapsedRealtime()
-        PluginQuickJs.withEngine { engine ->
+        val jsBudgetMillis = if (request.getString("operation").startsWith("auth."))
+            PluginLimits.AUTH_JS_MILLIS else PluginLimits.JS_MILLIS
+        PluginQuickJs.withEngine(jsBudgetMillis) { engine ->
             android.util.Log.i("PluginSandbox", "phase=engine_ready elapsedMs=${android.os.SystemClock.elapsedRealtime() - start}")
             stage("engine_ready")
             engine.memoryLimit = PluginLimits.MEMORY_BYTES
             engine.maxStackSize = PluginLimits.STACK_BYTES
-            engine.evaluationTimeoutMillis = if (request.getString("operation").startsWith("auth."))
-                PluginLimits.AUTH_JS_MILLIS else PluginLimits.JS_MILLIS
             val operationId = request.getJSONObject("context").getString("operationId")
             val completion = CompletableDeferred<String>()
             engine.function("__zfResult") { values ->

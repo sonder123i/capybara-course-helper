@@ -36,6 +36,36 @@ object AcademicGatewayFactory {
         return system
     }
 
+    /** Upgrades a saved HTTP school to HTTPS when its login page redirects to TLS on the same host/port. */
+    suspend fun upgradeHttpToHttpsIfRedirected(
+        school: SchoolConfig,
+        probeTransport: ((SchoolConfig, AcademicSession) -> AcademicHttpTransport)? = null
+    ): Boolean {
+        val target = loginUrl(school).toHttpUrlOrNull() ?: return false
+        if (target.isHttps) return false
+        val probe = SchoolConfig.fromJson(school.toJson()) ?: return false
+        val session = AcademicSession(AcademicSessionKey(probe.id, "https-upgrade-probe"), probe.fullBasePath)
+        return try {
+            val transport = probeTransport?.invoke(probe, session)
+                ?: AcademicHttpTransport.fallbackTransport(probe, session, handshakeTimeoutMillis = 2_500L)
+            val response = kotlinx.coroutines.withTimeoutOrNull(8_000L) { transport.get(target.toString()) } ?: return false
+            val landed = response.url.toHttpUrlOrNull() ?: return false
+            val samePort = landed.port == target.port || (target.port == 80 && landed.port == 443)
+            if (!landed.isHttps || !landed.host.equals(target.host, ignoreCase = true) || !samePort) return false
+            school.protocol = "https"
+            if (target.port == 80 && landed.port == 443 && school.domain.endsWith(":80")) {
+                school.domain = school.domain.removeSuffix(":80")
+            }
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        } finally {
+            session.retire()
+        }
+    }
+
     fun create(school: SchoolConfig, accountStorageKey: String): AcademicProtocolAdapter {
         AcademicProviderRegistry.prepareBuiltinSchool(school)
         val session = sessions.session(school.id, accountStorageKey, school.getFullBasePath())

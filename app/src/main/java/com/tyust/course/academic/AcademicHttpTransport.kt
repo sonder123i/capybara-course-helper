@@ -20,11 +20,19 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class AcademicHttpTransport(
+class AcademicHttpTransport internal constructor(
     private val school: SchoolConfig,
     private val session: AcademicSession,
-    private val client: OkHttpClient = defaultClient(session.cookies)
+    private val client: OkHttpClient = defaultClient(session.cookies),
+    private val useConnectFallback: Boolean = false,
+    private val handshakeTimeoutMillis: Long = 0L
 ) {
+    @JvmOverloads
+    constructor(
+        school: SchoolConfig,
+        session: AcademicSession,
+        client: OkHttpClient = defaultClient(session.cookies)
+    ) : this(school, session, client, useConnectFallback = false, handshakeTimeoutMillis = 0L)
     private val allowedHosts = (listOf(school.domain) + school.allowedAcademicHosts)
         .map { it.trim().lowercase().removePrefix("http://").removePrefix("https://").removePrefix(".").substringBefore('/') }
         .filter(String::isNotBlank).toSet()
@@ -144,13 +152,40 @@ class AcademicHttpTransport(
         }
     }
 
-    private suspend fun execute(request: Request): Response = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resumeWithException(e) }
-            override fun onResponse(call: Call, response: Response) { if (continuation.isActive) continuation.resume(response) else response.close() }
-        })
+    private suspend fun execute(request: Request): Response {
+        if (!useConnectFallback) {
+            return suspendCancellableCoroutine { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resumeWithException(e) }
+                    override fun onResponse(call: Call, response: Response) { if (continuation.isActive) continuation.resume(response) else response.close() }
+                })
+            }
+        }
+        return suspendCancellableCoroutine { continuation ->
+            val call = com.tyust.course.academic.plugin.PluginConnectFallbackCall(
+                client,
+                okhttp3.EventListener.NONE,
+                request,
+                com.tyust.course.academic.plugin.PluginConnectFallback.MAX_ATTEMPTS,
+                handshakeTimeoutMillis
+            )
+            continuation.invokeOnCancellation { call.cancel() }
+            try {
+                client.dispatcher.executorService.execute {
+                    try {
+                        val response = call.execute()
+                        if (continuation.isActive) continuation.resume(response) else response.close()
+                    } catch (e: IOException) {
+                        if (continuation.isActive) continuation.resumeWithException(e)
+                    }
+                }
+            } catch (e: RuntimeException) {
+                call.cancel()
+                if (continuation.isActive) continuation.resumeWithException(IOException("Request dispatch rejected", e))
+            }
+        }
     }
 
     private fun decode(bytes: ByteArray, contentType: String?): String {
@@ -171,5 +206,19 @@ class AcademicHttpTransport(
             .retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false).connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+
+        internal fun fallbackTransport(
+            school: SchoolConfig,
+            session: AcademicSession,
+            handshakeTimeoutMillis: Long = com.tyust.course.academic.plugin.PluginConnectFallback.HANDSHAKE_TIMEOUT_MILLIS
+        ): AcademicHttpTransport {
+            val client = OkHttpClient.Builder().cookieJar(session.cookies)
+                .dns(com.tyust.course.academic.plugin.PluginFallbackDns())
+                .retryOnConnectionFailure(false)
+                .followRedirects(false).followSslRedirects(false)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
+            return AcademicHttpTransport(school, session, client, useConnectFallback = true, handshakeTimeoutMillis = handshakeTimeoutMillis)
+        }
     }
 }

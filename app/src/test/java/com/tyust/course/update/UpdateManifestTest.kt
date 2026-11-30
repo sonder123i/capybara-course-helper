@@ -67,6 +67,7 @@ class UpdateManifestTest {
         listOf("http://dl.hidisiwa.xyz/a", "https://dl.hidisiwa.xyz.evil.test/a", "https://dl.hidisiwa.xyz:444/a",
             "https://user:password@dl.hidisiwa.xyz/a", "https://127.0.0.1/a", "file:///a", "https://dl.hidisiwa.xyz/a#x").forEach { assertFalse(it, UpdateManifestVerifier.validUrl(it)) }
         assertTrue(UpdateManifestVerifier.validUrl("https://github.com/sonder123i/capybara-course-helper/releases/download/v2.0.0/app-release.apk"))
+        assertTrue(UpdateManifestVerifier.validUrl("https://foruda.gitee.com/attach_file/123/capybara-2.0.4-arm64.apk"))
         assertTrue(UpdateManifestVerifier.validUrl("https://sonder123i.github.io/capybara-course-helper/update/stable.json"))
         assertFalse(UpdateManifestVerifier.validUrl("https://gh-proxy.com/https://github.com/znjhahaha/zhengfang-apk/releases/download/v1.0.98/app-release.apk"))
     }

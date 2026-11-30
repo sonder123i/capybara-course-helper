@@ -397,7 +397,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
     }
 
     LaunchedEffect(Unit) {
-        if (!isDemoMode) {
+        if (!isDemoMode && SelfHostConfig.ENABLE_APP_UPDATE_CHECK) {
             withFrameNanos { }
             delay(1_000)
             updateState.checkForUpdate()
@@ -686,11 +686,18 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (!session.expired && updateState.showDialog()) {
+            val overlays = resolveMainOverlayVisibility(
+                updateDialogRequested = updateState.showDialog(),
+                sessionExpired = session.expired,
+                sessionExpiryVisible = sessionNotice.token == session.token && sessionNotice.visible && isTokenExpired,
+                showStarDialog = showStarDialog
+            )
+
+            if (overlays.showUpdateDialog) {
                 UpdateDialog(onDismiss = { updateState.dismiss() })
             }
 
-            if (sessionNotice.token == session.token && sessionNotice.visible && isTokenExpired) {
+            if (overlays.showSessionExpiryPrompt) {
                 key(session.token) {
                     com.tyust.course.ui.system.SessionExpiryPrompt(
                         hasCachedContent = pageData.hasCachedContent,
@@ -715,7 +722,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                 )
             }
 
-            if (!session.expired && showStarDialog && !updateState.showDialog()) {
+            if (overlays.showStarDialog) {
                 val dialogTitle = when (dismissCount) {
                     0 -> "在 GitHub 上支持这个项目"
                     1 -> "一个 Star，就是最好的反馈"
@@ -852,3 +859,24 @@ private fun Modifier.debugPiracyWatermark(enabled: Boolean): Modifier {
         }
     }
 }
+
+internal data class MainOverlayVisibility(
+    val showUpdateDialog: Boolean,
+    val showSessionExpiryPrompt: Boolean,
+    val showStarDialog: Boolean
+)
+
+/**
+ * Keep app update dialogs reachable even when the session is expired so users trapped by a login
+ * protocol/network bug can still upgrade, while preventing stacked modals over SessionExpiryPrompt.
+ */
+internal fun resolveMainOverlayVisibility(
+    updateDialogRequested: Boolean,
+    sessionExpired: Boolean,
+    sessionExpiryVisible: Boolean,
+    showStarDialog: Boolean
+): MainOverlayVisibility = MainOverlayVisibility(
+    showUpdateDialog = updateDialogRequested,
+    showSessionExpiryPrompt = sessionExpiryVisible && !updateDialogRequested,
+    showStarDialog = !sessionExpired && showStarDialog && !updateDialogRequested
+)

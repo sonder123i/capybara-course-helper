@@ -8,10 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.lifecycleScope
 import com.tyust.course.demo.DemoData
 import com.tyust.course.manager.UserManager
@@ -47,6 +49,25 @@ class LoginActivity : ComponentActivity() {
     companion object {
         private const val TAG = "LoginActivity"
         const val EXTRA_RETURN_TO_CALLER = "return_to_caller"
+
+        internal fun formatLoginUpdateSummary(
+            manager: com.tyust.course.update.UpdateManager,
+            snapshot: com.tyust.course.update.UpdateManager.State,
+            sdkInt: Int = android.os.Build.VERSION.SDK_INT
+        ): String {
+            if (snapshot.check == com.tyust.course.update.UpdateManager.Check.CHECKING) return "正在检查更新…"
+            val candidate = snapshot.manifest?.takeIf {
+                it.isInstallCandidate(
+                    manager.getCurrentVersionCode(),
+                    sdkInt,
+                    snapshot.testChannel
+                )
+            }
+            if (candidate != null) return "发现新版本 v${candidate.versionName}，点击更新"
+            val currentVersion = manager.getCurrentVersionName()
+            return if (currentVersion.isNotBlank()) "当前版本 v$currentVersion · 无需登录即可更新"
+            else "检查新版本并下载安装"
+        }
     }
 
     private var isLoading by mutableStateOf(false)
@@ -186,6 +207,17 @@ class LoginActivity : ComponentActivity() {
                 var showSchoolAdaptation by remember { mutableStateOf(false) }
                 var showSchoolCatalog by remember { mutableStateOf(false) }
                 var schoolFavorites by remember { mutableStateOf(com.tyust.course.model.SchoolCatalogFavorites.load(this@LoginActivity)) }
+                val updateManager = remember { com.tyust.course.update.UpdateManager.getInstance(this@LoginActivity) }
+                val updateSnapshot by updateManager.state.collectAsState()
+                val updateSummary = formatLoginUpdateSummary(updateManager, updateSnapshot)
+
+                LaunchedEffect(Unit) {
+                    if (!BuildConfig.UI_PREVIEW && SelfHostConfig.ENABLE_APP_UPDATE_CHECK) {
+                        withFrameNanos { }
+                        kotlinx.coroutines.delay(1_000)
+                        updateManager.checkForUpdate()
+                    }
+                }
                 
                 // 🔧 强化版学校选择记忆逻辑
                 LaunchedEffect(schools) {
@@ -257,6 +289,10 @@ class LoginActivity : ComponentActivity() {
                         showSchoolAdaptation = true
                     },
                     onBrowseCatalog = { showSchoolCatalog = true },
+                    onCheckUpdate = if (SelfHostConfig.ENABLE_APP_UPDATE_CHECK) {
+                        { updateManager.checkForUpdate(manual = true) }
+                    } else null,
+                    updateSummary = updateSummary,
                     onPasswordLogin = { username, password ->
                         handlePasswordLogin(username, password)
                     },
@@ -303,8 +339,15 @@ class LoginActivity : ComponentActivity() {
                         !showBindingDialog &&
                         captchaImageBytes == null &&
                         !isLoading &&
-                        !isAutoValidating
+                        !isAutoValidating &&
+                        !updateSnapshot.showDialog
                 )
+                if (updateSnapshot.showDialog && !showBindingDialog && captchaImageBytes == null) {
+                    com.tyust.course.update.UpdateDialog(
+                        manager = updateManager,
+                        onDismiss = { updateManager.dismiss() }
+                    )
+                }
                 if (showBindingManager) com.tyust.course.ui.system.BindingManagementDialog { showBindingManager = false }
                 com.tyust.course.ui.screen.UsageNotice()
             }

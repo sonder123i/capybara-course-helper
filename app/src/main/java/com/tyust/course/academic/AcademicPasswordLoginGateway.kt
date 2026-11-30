@@ -13,8 +13,13 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Bridges the new suspend adapter to the existing login screen contract. */
-class AcademicPasswordLoginGateway internal constructor(private val school: SchoolConfig,
-    private val createAdapter: (SchoolConfig, String) -> AcademicProtocolAdapter) : PasswordLoginGateway {
+class AcademicPasswordLoginGateway internal constructor(
+    private val school: SchoolConfig,
+    private val createAdapter: (SchoolConfig, String) -> AcademicProtocolAdapter,
+    private val upgradeHttpSchool: suspend (SchoolConfig) -> Boolean = { AcademicGatewayFactory.upgradeHttpToHttpsIfRedirected(it) }
+) : PasswordLoginGateway {
+    internal constructor(school: SchoolConfig, createAdapter: (SchoolConfig, String) -> AcademicProtocolAdapter) :
+        this(school, createAdapter, { AcademicGatewayFactory.upgradeHttpToHttpsIfRedirected(it) })
     constructor(school: SchoolConfig) : this(school, AcademicGatewayFactory::create)
     @Volatile private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var adapter: AcademicProtocolAdapter? = null
@@ -38,10 +43,29 @@ class AcademicPasswordLoginGateway internal constructor(private val school: Scho
             val result = loginResult {
                 if (school.academicSystem == AcademicSystem.AUTO.id && !com.tyust.course.academic.plugin.AcademicProviderRegistry.hasBinding(school) && AcademicGatewayFactory.detect(school, key) == null)
                     throw AcademicException(AcademicStatus.PAGE_CHANGED, "无法识别教务系统，请在学校配置中手动选择")
-                val created = createAdapter(school, key)
+                var created = createAdapter(school, key)
                 currentCoroutineContext().ensureActive()
                 adapter = created
-                created.login(Credentials(username, password))
+                try {
+                    created.login(Credentials(username, password))
+                } catch (e: AcademicException) {
+                    val pluginId = (created as? com.tyust.course.academic.plugin.PluginAcademicAdapter)?.pinned?.manifest?.id
+                    if (e.status == AcademicStatus.UNTRUSTED_URL &&
+                        school.protocol.equals("http", ignoreCase = true) &&
+                        pluginId in com.tyust.course.academic.plugin.GenericAcademicProtocols.providers.values &&
+                        upgradeHttpSchool(school)
+                    ) {
+                        // Persist silently recovered HTTPS upgrades (e.g. from SessionRenewer) too.
+                        runCatching { com.tyust.course.manager.UserManager.getInstance().updateSchoolConfig(school) }
+                        runCatching { (created as? AcademicCaptchaLogin)?.clearLoginState() }
+                        created = createAdapter(school, key)
+                        currentCoroutineContext().ensureActive()
+                        adapter = created
+                        created.login(Credentials(username, password))
+                    } else {
+                        throw e
+                    }
+                }
             }
             currentCoroutineContext().ensureActive()
             if (scope !== requestScope) return@launch

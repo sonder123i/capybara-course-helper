@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,6 +88,8 @@ fun LoginScreen(
     onManageBindings: () -> Unit = {},
     onSchoolAdaptation: () -> Unit = {},
     onBrowseCatalog: () -> Unit = {},
+    onCheckUpdate: (() -> Unit)? = null,
+    updateSummary: String? = null,
     onBack: (() -> Unit)? = null,
     isLoading: Boolean = false,
     errorMessage: String? = null,
@@ -541,6 +544,15 @@ fun LoginScreen(
                             InsetGroupedRow(title = "服务中心与通用工具", subtitle = "无需登录即可使用",
                                 icon = Icons.Default.Extension, onClick = onServiceCenter,
                                 trailing = { Icon(Icons.Default.ChevronRight, null) })
+                            if (onCheckUpdate != null) {
+                                InsetGroupedRow(
+                                    title = "检查应用更新",
+                                    subtitle = updateSummary ?: "检查新版本并下载安装",
+                                    icon = Icons.Outlined.SystemUpdate,
+                                    onClick = onCheckUpdate,
+                                    trailing = { Icon(Icons.Default.ChevronRight, null) }
+                                )
+                            }
                             InsetGroupedRow(title = "体验只读演示模式", subtitle = "使用演示数据浏览全部功能",
                                 icon = Icons.Default.Visibility, showDivider = false, onClick = { onDemoMode() },
                                 trailing = { Icon(Icons.Default.ChevronRight, null) })
