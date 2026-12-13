@@ -5,7 +5,8 @@ import org.json.JSONObject
 import java.net.URI
 
 object PluginPlatformContract {
-    val methods = setOf("command.run", "services.invoke", "workflow.prepare", "workflow.step", "workflow.reconcile", "workflow.cancel")
+    val methods = setOf("command.run", "services.invoke", "workflow.prepare", "workflow.step", "workflow.reconcile", "workflow.cancel", "serviceAuth.start", "serviceAuth.resume", "serviceAuth.validate", "serviceAuth.logout")
+    private val PICKERS = setOf("ui.date.pick", "ui.time.pick", "ui.datetime.pick", "ui.time.range.pick")
     fun requirements(value: JSONObject, available: Map<String, Int>): List<String> =
         value.optJSONArray("requires")?.let(PluginJson::objects).orEmpty().filter { (available[it.getString("name")] ?: 0) < it.getInt("version") }.map { it.getString("name") }
 
@@ -16,11 +17,23 @@ object PluginPlatformContract {
     fun validate(manifest: PluginManifest) {
         PluginUserscriptPolicy.validate(manifest)
         val m = manifest.json
+        val credentialRequirements = PluginJson.objects(m.optJSONArray("requires") ?: JSONArray()) +
+            PluginJson.objects(manifest.contributes.optJSONArray("pages") ?: JSONArray()).flatMap { PluginJson.objects(it.optJSONArray("requires") ?: JSONArray()) } +
+            PluginJson.objects(manifest.contributes.optJSONArray("commands") ?: JSONArray()).flatMap { PluginJson.objects(it.optJSONArray("requires") ?: JSONArray()) }
+        if (credentialRequirements.any { it.optString("name") == "network.request" && it.optInt("version") >= 6 || it.optString("name") == "auth.service" && it.optInt("version") >= 2 } &&
+            (!manifest.isNative || manifest.apiVersion != 3 || m.optInt("minAppVersionCode") < 133)) invalid("新版凭据能力需要 API 3 原生插件与 App 133")
+        val authMethods = manifest.capabilities.filter { it.startsWith("serviceAuth.") }.toSet()
+        val requiredAuth = setOf("serviceAuth.start", "serviceAuth.resume", "serviceAuth.validate", "serviceAuth.logout")
+        if (authMethods.isNotEmpty() && (!manifest.isNative || authMethods != requiredAuth || "auth" !in manifest.permissions || m.optInt("minAppVersionCode") < 131 ||
+            PluginJson.objects(m.optJSONArray("requires") ?: JSONArray()).none { it.optString("name") == "auth.service" && it.optInt("version") >= 1 })) invalid("独立服务认证需要完整处理器与 App 131")
+        if (m.optBoolean("dynamicNetworkScopes") && (!manifest.isNative || "network" !in manifest.permissions || m.optInt("minAppVersionCode") < 131 ||
+            PluginJson.objects(m.optJSONArray("requires") ?: JSONArray()).none { it.optString("name") == "network.scope.authorize" && it.optInt("version") >= 1 })) invalid("学校网络授权需要原生插件、network.scope.authorize 与 App 131")
         unique(m.optJSONArray("requires"), "name")
         val viewportRequirements = PluginJson.objects(m.optJSONArray("requires") ?: JSONArray()) +
             PluginJson.objects(manifest.contributes.optJSONArray("pages") ?: JSONArray()).flatMap { PluginJson.objects(it.optJSONArray("requires") ?: JSONArray()) }
         if (viewportRequirements.any { it.optString("name") == "ui.viewport" } && m.optInt("minAppVersionCode", 0) < 96) invalid("视口能力需要 minAppVersionCode 96")
         if (viewportRequirements.any { it.optString("name") == "ui.navigation" } && m.optInt("minAppVersionCode", 0) < 114) invalid("页面导航需要 minAppVersionCode 114")
+        if (viewportRequirements.any { it.optString("name") in PICKERS } && m.optInt("minAppVersionCode", 0) < 130) invalid("宿主日期/时间选择器需要 minAppVersionCode 130")
         PluginAcademicTokenRule.validate(manifest)
         if (manifest.network.any { it.has("authHeader") } &&
             (manifest.apiVersion != 3 || manifest.network.any { it.has("authHeader") && it.optString("authHeader") != "X-Token" } ||

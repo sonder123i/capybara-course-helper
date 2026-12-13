@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import com.tyust.course.academic.AcademicSessionStore
 import com.tyust.course.academic.plugin.runtime.PluginSandboxClient
+import com.tyust.course.academic.plugin.widget.PluginWidgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -94,7 +95,22 @@ class PluginPackageStore(private val context: Context, private val trustedKeys: 
     // All stores in the host process must serialize the shared AtomicFile transaction.
     private val lock get() = storeLock
 
-    suspend fun install(bytes: ByteArray, allowDevelopment: Boolean = false, stageOnly: Boolean = false): PluginPackage = withContext(Dispatchers.IO) {
+    init { PluginSettings.observeWidgetAvailability(context) }
+
+    suspend fun install(bytes: ByteArray, allowDevelopment: Boolean = false, stageOnly: Boolean = false): PluginPackage =
+        installChecked(bytes, allowDevelopment, stageOnly, firstInstallOnly = false)
+
+    // This route takes no file or URI from the caller. External imports keep their signature policy.
+    internal suspend fun enableCampusService(): PluginPackage = withContext(Dispatchers.IO) {
+        val bytes = context.assets.open(OptionalCampusService.ASSET).use { it.readBytes() }
+        OptionalCampusService.verify(bytes)
+        val pkg = installChecked(bytes, allowDevelopment = true, stageOnly = true, firstInstallOnly = true)
+        activateStaged(pkg.manifest.id, allowExpanded = true, expectedDigest = pkg.digest)
+            ?: error("今日校园已暂存，请在插件中心查看待安装版本")
+    }
+
+    private suspend fun installChecked(bytes: ByteArray, allowDevelopment: Boolean, stageOnly: Boolean,
+                                       firstInstallOnly: Boolean): PluginPackage = withContext(Dispatchers.IO) {
         val candidate = PluginPackageVerifier.read(bytes, schema, trustedKeys, allowDevelopment)
         PluginPlatformContract.requireCompatible(candidate.manifest, com.tyust.course.BuildConfig.VERSION_CODE, PluginPages.capabilities())
         if (candidate.source.isNotEmpty()) {
@@ -108,6 +124,10 @@ class PluginPackageStore(private val context: Context, private val trustedKeys: 
         }
         currentCoroutineContext().ensureActive()
         synchronized(lock) {
+            if (firstInstallOnly) {
+                check(candidate.manifest.id == OptionalCampusService.ID && candidate.manifest.isNative)
+                OptionalCampusService.requireVacant(state())
+            }
             root.mkdirs()
             val destination = File(root, "${candidate.digest}.zfplugin")
             if (!destination.exists()) {
@@ -198,6 +218,7 @@ class PluginPackageStore(private val context: Context, private val trustedKeys: 
         PluginHttpClients.clearPlugin(id)
         PluginAcademicSession.revoke(context, id)
         PluginDataGuard.revoke(context, id)
+        PluginSchoolNetworkConsent.revoke(context, id)
         val removed = synchronized(lock) {
             val previous = active(id)
             val state = state(); state.remove(id); save(state)
@@ -206,6 +227,8 @@ class PluginPackageStore(private val context: Context, private val trustedKeys: 
         removed?.let { PluginServiceAccounts(context).clearPlugin(it) }
         NativePluginTasks.stopPlugin(context, id)
         PluginPages.registry.clearPlugin(id)
+        // Launcher widgets of a removed plugin cannot render anymore: drop bindings + snapshots and paint the empty state.
+        PluginWidgets.clearPlugin(context, id)
         val grants = context.getSharedPreferences("native-plugin-permissions", Context.MODE_PRIVATE)
         val edit = grants.edit(); grants.all.keys.filter { it.startsWith("$id:") && !it.endsWith(":revocation") }.forEach(edit::remove); edit.commit()
         PluginServiceAccounts(context).cleanRetiredProfiles()

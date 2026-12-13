@@ -14,6 +14,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.tyust.course.academic.AcademicSession
+import com.tyust.course.academic.plugin.widget.PluginWidgets
+import com.tyust.course.academic.plugin.widget.WidgetSnapshotScope
 import kotlinx.coroutines.*
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -31,11 +33,15 @@ interface NativePluginInteraction {
         return null
     }
     suspend fun confirm(title: String, message: String): Boolean
+    /** Full validated scope disclosure; older interactions retain their explicit confirmation. */
+    suspend fun scopeConsent(title: String, message: String): Boolean = confirm(title, message)
     suspend fun authenticate(challenge: JSONObject, image: File?): JSONObject?
     suspend fun pick(types: Array<String>): Uri?
     suspend fun notificationPermission(): Boolean
     suspend fun device(kind: String): JSONObject? = throw PluginException(PluginErrorCode.UNSUPPORTED, "当前页面不支持此设备能力")
     suspend fun visual(kind: String, input: JSONObject, images: List<File>): JSONObject? = throw PluginException(PluginErrorCode.UNSUPPORTED, "当前页面不支持此交互")
+    /** 宿主日期/时间滚轮选择器；kind 为 ui.date.pick / ui.time.pick / ui.datetime.pick / ui.time.range.pick。 */
+    suspend fun picker(kind: String, input: JSONObject): JSONObject? = throw PluginException(PluginErrorCode.UNSUPPORTED, "当前页面不支持宿主选择器")
     fun haptic()
     fun navigate(pageId: String, params: JSONObject)
     fun back()
@@ -50,11 +56,13 @@ class NativeCapabilityHost internal constructor(
     private val foregroundGrant: NativeForegroundGrant? = null, private val active: () -> Boolean
 ) {
     private val dataGuard = PluginDataGuard(app, pkg)
+    private val schoolNetworkConsent = PluginSchoolNetworkConsent(app, pkg)
+    private val widgetProvenance = WidgetSnapshotScope.forSession(app, pkg, session)
     val namespace = PluginStorageScope.session(session, pkg.manifest.id, !pkg.official)
     private val legacyNamespaces = PluginLegacyData.namespaces(app, pkg, session)
     init { (legacyNamespaces + namespace).forEach { PluginServiceAccounts(app).trackScope(pkg.manifest.id, it) } }
     val files = NativePluginFiles(app, namespace, legacyNamespaces) { ensureActive() }
-    private val vault = NativePluginVault(app, namespace, legacyNamespaces) { ensureActive() }
+    private val vault = NativePluginVault(app, namespace, legacyNamespaces, sharedEphemeral = pkg.manifest.usesProtectedServices) { ensureActive() }
     private val records by lazy { NativePluginRecords(app, namespace, guard = ::ensureActive) }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operations = ConcurrentHashMap.newKeySet<PluginOperation>()
@@ -62,16 +70,19 @@ class NativeCapabilityHost internal constructor(
     private val schema = PluginSchema(JSONObject())
     private val prefs = app.getSharedPreferences("native-plugin-permissions", Context.MODE_PRIVATE)
     var cancelEffects: (List<String>) -> Unit = {}
-    private val services by lazy { PluginServices(app, pkg, session, interaction, active) }
+    private val services by lazy { PluginServices(app, pkg, session, interaction, active, foregroundGrant?.workflow) }
     private val academic by lazy { PluginAcademicData(app, pkg, active) }
     private val academicSession by lazy { PluginAcademicSession(app, pkg, active) }
     fun capabilities(): JSONArray = JSONArray(descriptors.filter { descriptor ->
         descriptor.getString("name") in (IMPLEMENTED + PLATFORM) &&
             (android.os.Build.VERSION.SDK_INT >= 26 || !descriptor.getString("name").startsWith("browser.session.")) &&
-            (interaction != null || foregroundGrant?.script?.supports(descriptor.getString("name")) == true || !descriptor.getBoolean("userGesture") && !descriptor.getString("name").startsWith("navigation."))
+            (interaction != null || descriptor.getString("name") == "network.scope.authorize" || foregroundGrant?.script?.supports(descriptor.getString("name")) == true || foregroundGrant?.workflow?.supports(descriptor.getString("name")) == true || !descriptor.getBoolean("userGesture") && !descriptor.getString("name").startsWith("navigation.")) &&
+            (foregroundGrant?.workflow == null || descriptor.getString("name") !in setOf("auth.service", "auth.prompt", "device.photo", "device.scan", "files.pick", "device.location.pick"))
     })
     fun requireCompatible() {
-        val available = PluginJson.objects(capabilities()).associate { it.getString("name") to it.getInt("version") }
+        // UI requirements describe the installed host, not the effects authorized for a task.
+        val supported = if (foregroundGrant?.workflow != null) JSONArray(descriptors.filter { it.getString("name") in (IMPLEMENTED + PLATFORM) }) else capabilities()
+        val available = PluginJson.objects(supported).associate { it.getString("name") to it.getInt("version") }
         PluginPlatformContract.requireCompatible(pkg.manifest, com.tyust.course.BuildConfig.VERSION_CODE, available)
         pkg.manifest.json.optJSONArray("requires")?.let { list -> PluginJson.objects(list).forEach { requirement ->
             if ((available[requirement.getString("name")] ?: 0) < requirement.getInt("version")) throw PluginException(PluginErrorCode.UNSUPPORTED, "当前 App 不支持插件要求的能力：${requirement.getString("name")}")
@@ -81,9 +92,11 @@ class NativeCapabilityHost internal constructor(
         if (!active() || session.retired || !PluginServiceAccounts(app).current(pkg, session)) throw PluginException(PluginErrorCode.STALE_CONTEXT, "插件上下文已改变")
     }
     private fun denied(message: String): Nothing = throw PluginException(PluginErrorCode.PERMISSION_DENIED, message)
-    private suspend fun confirm(flow: NativeFlow, title: String, message: String) {
+    private suspend fun confirm(flow: NativeFlow, title: String, message: String, scopeConsent: Boolean = false) {
         if (!flow.userGesture || interaction == null) denied("此操作需要你主动确认")
-        if (!PluginExecutionBudget.userInput { withContext(Dispatchers.Main) { interaction.confirm(title, message) } }) throw PluginException(PluginErrorCode.CANCELLED, "你已取消此操作")
+        if (!PluginExecutionBudget.userInput { withContext(Dispatchers.Main) {
+            if (scopeConsent) interaction.scopeConsent(title, message) else interaction.confirm(title, message)
+        } }) throw PluginException(PluginErrorCode.CANCELLED, "你已取消此操作")
         ensureActive()
     }
     private suspend fun authorizeAcademic(flow: NativeFlow): JSONObject = PluginExecutionBudget.userInput {
@@ -106,10 +119,25 @@ class NativeCapabilityHost internal constructor(
             ?: throw PluginException(PluginErrorCode.UNSUPPORTED, "宿主未提供此版本的能力：$name")
         if (descriptor.getString("permission") !in pkg.manifest.permissions) denied("插件未声明 ${descriptor.getString("permission")} 权限")
         val scriptGrant = foregroundGrant?.script?.takeIf { it.supports(name) }
-        if (descriptor.getBoolean("userGesture") && !flow.userGesture && scriptGrant == null && !(name == "academic.session.authorize" && academicSession.siteAuthorized())) denied("此设备交互必须由你发起")
+        val workflowGrant = foregroundGrant?.workflow?.takeIf { it.supports(name) }
+        // School-scope consent checks the exact validated request before allowing silent reuse;
+        // new scopes still reach confirm(), which requires a foreground user gesture.
+        if (descriptor.getBoolean("userGesture") && !flow.userGesture && scriptGrant == null && workflowGrant == null && name != "network.scope.authorize" && !(name == "academic.session.authorize" && academicSession.siteAuthorized())) denied("此设备交互必须由你发起")
         val input = effect.getJSONObject("input")
         schema.validate(input, descriptor.getJSONObject("input"))
         val request = when (name) { "network.request" -> input; "files.download", "files.upload" -> input.getJSONObject("request"); else -> null }
+        if (name == "auth.service" && input.has("method") && (effect.getInt("version") < 2 || pkg.manifest.json.optInt("minAppVersionCode") < 133 ||
+                PluginJson.objects(pkg.manifest.json.optJSONArray("requires") ?: JSONArray()).none { it.optString("name") == "auth.service" && it.optInt("version") >= 2 }))
+            throw PluginException(PluginErrorCode.UNSUPPORTED, "认证方式需要声明并调用 auth.service 版本 2 与 App 133")
+        if (request != null && PluginCredentialBindings.v6(request)) {
+            if (name != "network.request" || effect.getInt("version") < 6) throw PluginException(PluginErrorCode.UNSUPPORTED, "新凭据绑定需要 network.request 版本 6")
+            PluginCredentialBindings.requireV6(request, pkg.manifest, "host.effect")
+        }
+        if (request?.optString("purpose") == "auth" && pkg.manifest.usesProtectedServices)
+            throw PluginException(PluginErrorCode.VALIDATION_FAILED, "此服务的认证请求必须通过受保护的认证处理器")
+        if (request != null && (request.has("scopeGrant") || request.has("credentials") || request.optJSONObject("bindings")?.has("body") == true) &&
+            (name == "network.request" && effect.getInt("version") < 5 || name != "network.request" && effect.getInt("version") < 3))
+            throw PluginException(PluginErrorCode.UNSUPPORTED, "学校范围或组合凭据需要新版请求能力")
         if (name == "device.location.pick" && input.has("query") &&
             (effect.getInt("version") < 2 || PluginJson.objects(pkg.manifest.json.optJSONArray("requires") ?: JSONArray())
                 .none { it.optString("name") == "device.location.pick" && it.optInt("version") >= 2 }))
@@ -123,12 +151,39 @@ class NativeCapabilityHost internal constructor(
             throw PluginException(PluginErrorCode.UNSUPPORTED, "加密凭据绑定需要声明并调用 $name 版本 2")
         val result = PluginExecutionBudget.run(effect.optLong("timeoutMs", 120_000).coerceIn(1000, 600_000)) {
             when (name) {
+                "auth.service" -> {
+                    if (input.getString("action") in setOf("start", "resume", "logout") && (!flow.userGesture || interaction == null)) denied("服务登录与退出需要你主动发起")
+                    PluginServiceAuthentication.execute(app, pkg, session, input) { active() && PluginServiceAccounts(app).current(pkg, session) }
+                }
+                "network.scope.authorize" -> {
+                    val operation = PluginOperation(session, pkg.manifest, "host.effect", development = !pkg.official, packageDigest = pkg.digest,
+                        scopeStillActive = { active() && PluginServiceAccounts(app).current(pkg, session) })
+                    operations.add(operation)
+                    try {
+                        JSONObject().put("grant", schoolNetworkConsent.authorize(operation, input.getString("serverId"), input.getString("tenantId"), input.getJSONArray("rules"),
+                            active = { ensureActive(); dataGuard.requireCurrent() }) { message -> confirm(flow, "授权学校网络", message, scopeConsent = true) })
+                    } finally { operation.close(); operations.remove(operation) }
+                }
+                "device.profile" -> {
+                    val key = pkg.manifest.id + ":installationId"
+                    val installation = synchronized(PluginServiceAccounts.lock) {
+                        prefs.getString(key, null) ?: java.util.UUID.randomUUID().toString().also { check(prefs.edit().putString(key, it).commit()) }
+                    }
+                    JSONObject().put("systemName", "android").put("systemVersion", Build.VERSION.RELEASE).put("model", Build.MODEL)
+                        .put("manufacturer", Build.MANUFACTURER).put("installationId", installation).put("appVersion", com.tyust.course.BuildConfig.VERSION_NAME)
+                        .also { workflowGrant?.rememberProfile(it) }
+                }
                 "ui.viewport" -> viewport?.invoke() ?: throw PluginException(PluginErrorCode.UNSUPPORTED, "视口只在前台原生页面可用")
                 "ui.components" -> NativePluginContract.components()
                 "ui.navigation" -> JSONObject().put("maxDepth", 8)
+                "ui.date.pick", "ui.time.pick", "ui.datetime.pick", "ui.time.range.pick" -> {
+                    val target = interaction ?: throw PluginException(PluginErrorCode.UNSUPPORTED, "宿主选择器需要前台原生页面")
+                    PluginExecutionBudget.userInput { withContext(Dispatchers.Main) { target.picker(name, input) } }
+                        ?: throw PluginException(PluginErrorCode.CANCELLED, "已取消选择")
+                }
                 "academic.session.authorize" -> authorizeAcademic(flow)
                 "privacy.status" -> dataGuard.status()
-                "privacy.revoke" -> { dataGuard.revoke(); JSONObject.NULL }
+                "privacy.revoke" -> { dataGuard.revoke(); PluginSchoolNetworkConsent.revoke(app, pkg.manifest.id); PluginHost.clearTemporaryState(session); vault.clearEphemeral(); if (pkg.manifest.usesProtectedServices) session.invalidate(); JSONObject.NULL }
                 "academic.session.revoke" -> { PluginAcademicSession.revoke(app, pkg.manifest.id); JSONObject.NULL }
                 "academic.session.request" -> {
                     requireNetworkPermission()
@@ -203,6 +258,10 @@ class NativeCapabilityHost internal constructor(
                     val declaration = task.optJSONObject("foreground") ?: throw PluginException(PluginErrorCode.UNSUPPORTED, "任务没有声明持续运行")
                     val automatic = declaration.optJSONObject("script")
                     if (automatic != null && effect.getInt("version") < 2) denied("脚本队列需要 tasks.foreground.start 版本 2")
+                    if (declaration.has("workflow")) {
+                        PluginForegroundWorkflowGrant.validate(pkg.manifest, declaration, effect.getInt("version"))
+                        PluginForegroundWorkflowGrant(declaration, input.getJSONObject("input"), pkg.manifest.id, pkg.digest, session.key.accountKey) { active() }
+                    }
                     val batch = input.getJSONObject("input").optJSONArray(declaration.optString("batchInputKey"))
                     val names = PluginJson.objects(batch ?: JSONArray()).map { it.optString("name", it.optString("id", "所选项目")) }.joinToString("、").take(600)
                     val queueDescription = automatic?.let { plan ->
@@ -210,13 +269,15 @@ class NativeCapabilityHost internal constructor(
                         val labels = PluginJson.objects(script.getJSONObject("adapter").optJSONArray("actions") ?: JSONArray()).associate { it.getString("id") to it.getString("label") }
                         NativeForegroundScriptGrant(plan, input.getJSONObject("input")) { runCatching { ensureActive() }.isSuccess }.description(labels)
                     }
-                    continuousPermission(flow, task.getString("title"), queueDescription ?: "每 ${declaration.getInt("intervalSeconds")} 秒错峰检查${if (names.isBlank()) "所选范围" else "：$names"}。仅对本次范围自动尝试声明的操作，需验证时通知你继续。可随时从常驻通知停止。")
+                    val workflowDescription = declaration.optJSONObject("workflow")?.let { "按当前服务账号、学校及已确认的 ${input.getJSONObject("input").getJSONArray("items").length()} 项任务与材料持续检查并提交。每项使用设备当前真实位置，需补充照片、扫码或验证时暂停。仅本次运行有效，可从常驻通知停止。" }
+                    continuousPermission(flow, task.getString("title"), workflowDescription ?: queueDescription ?: "每 ${declaration.getInt("intervalSeconds")} 秒错峰检查${if (names.isBlank()) "所选范围" else "：$names"}。仅对本次范围自动尝试声明的操作，需验证时通知你继续。可随时从常驻通知停止。")
                     NativeForegroundTasks.start(app, pkg, session, namespace, input)
                 }
                 "tasks.foreground.stop" -> { NativeForegroundTasks.stop(app, namespace, input.getString("handle")); JSONObject.NULL }
                 "tasks.foreground.list" -> withContext(Dispatchers.IO) { NativeForegroundTasks.list(app, namespace) }
                 "device.scan", "device.location", "device.photo" -> {
-                    val result = withContext(Dispatchers.Main) { interaction!!.device(name.substringAfter('.')) }
+                    val result = if (name == "device.location" && workflowGrant != null) foregroundLocation(app).also { workflowGrant.rememberLocation(it) }
+                        else withContext(Dispatchers.Main) { interaction!!.device(name.substringAfter('.')) }
                         ?: throw PluginException(PluginErrorCode.CANCELLED, "已取消设备操作")
                     ensureActive()
                     if (name == "device.photo") withContext(Dispatchers.IO) {
@@ -231,7 +292,8 @@ class NativeCapabilityHost internal constructor(
                     val values = PluginExecutionBudget.userInput { withContext(Dispatchers.Main) { interaction!!.authenticate(input, input.optString("imageHandle").takeIf { it.isNotBlank() }?.let(files::file)) } }
                         ?: throw PluginException(PluginErrorCode.CANCELLED, "已取消认证")
                     ensureActive()
-                    withContext(Dispatchers.IO) { JSONObject().put("credential", vault.saveCredential(input.getString("key"), values.getJSONObject("values"), values.optBoolean("remember"))) }
+                    val oneTime = PluginJson.objects(input.getJSONArray("fields")).any { it.optString("type") == "otp" }
+                    withContext(Dispatchers.IO) { JSONObject().put("credential", vault.saveCredential(input.getString("key"), values.getJSONObject("values"), values.optBoolean("remember"), oneTime)) }
                 }
                 "credentials.find" -> withContext(Dispatchers.IO) { vault.findCredential(input.getString("key")) ?: JSONObject.NULL }
                 "credentials.remove" -> withContext(Dispatchers.IO) { vault.remove("credential:" + input.getString("handle")); JSONObject.NULL }
@@ -266,11 +328,16 @@ class NativeCapabilityHost internal constructor(
                 }
                 "files.upload" -> {
                     requireNetworkPermission()
+                    if (input.has("filename") && (effect.getInt("version") < 3 || PluginJson.objects(pkg.manifest.json.optJSONArray("requires") ?: JSONArray()).none { it.optString("name") == "files.upload" && it.optInt("version") >= 3 }))
+                        throw PluginException(PluginErrorCode.UNSUPPORTED, "策略文件名需要 files.upload 版本 3")
                     val request = input.getJSONObject("request")
                     if (request.optString("method") != "POST" || request.optString("purpose") != "mutation") throw PluginException(PluginErrorCode.VALIDATION_FAILED, "文件上传须声明 POST 写入")
                     val info = files.info(input.getString("handle"))
-                    authorizeAction(request, flow, "上传文件", "文件：${info.getString("name")}")
-                    val upload = PluginUpload(files.file(input.getString("handle")), info.getString("name"), info.getString("mime"))
+                    val filename = input.optString("filename", info.getString("name"))
+                    if (input.has("filename") && (input.opt("filename") !is String || filename.length !in 1..255 || filename in setOf(".", "..") || filename.any { it.code < 32 || it.code == 127 || it in "/\\\";" }))
+                        throw PluginException(PluginErrorCode.VALIDATION_FAILED, "上传文件名必须是有效的文件基本名")
+                    authorizeAction(request, flow, "上传文件", "文件：${info.getString("name")}\n上传名称：$filename")
+                    val upload = PluginUpload(files.file(input.getString("handle")), filename, info.getString("mime"))
                     callHost("http", credentialRequest(request), true, upload, input.getString("field"), flow) as JSONObject
                 }
                 "files.open", "files.share" -> {
@@ -300,18 +367,23 @@ class NativeCapabilityHost internal constructor(
                 "tasks.list" -> withContext(Dispatchers.IO) { NativePluginTasks.list(app, namespace) }
                 "notifications.post" -> {
                     val grant = pkg.manifest.id + ":" + PluginJson.sha256((namespace + "notifications").toByteArray())
-                    if (!prefs.getBoolean(grant, false)) {
+                    val foreground = foregroundGrant?.workflow != null
+                    if (!foreground && !prefs.getBoolean(grant, false)) {
                         confirm(flow, "允许通知", "允许 ${pkg.manifest.name} 在任务完成时发送通知？")
                         if (!withContext(Dispatchers.Main) { interaction!!.notificationPermission() }) denied("通知权限未获允许")
                         prefs.edit().putBoolean(grant, true).apply()
                     }
-                    if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) denied("系统通知权限未获允许")
                     val manager = app.getSystemService(NotificationManager::class.java)
-                    if (!manager.areNotificationsEnabled()) denied("系统已关闭通知")
-                    val channel = "plugin_${PluginJson.sha256(pkg.manifest.id.toByteArray()).take(16)}"
-                    if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(channel, pkg.manifest.name, NotificationManager.IMPORTANCE_DEFAULT))
-                    val notification = NotificationCompat.Builder(app, channel).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(input.getString("title")).setContentText(input.getString("body")).setSubText(pkg.manifest.name).setAutoCancel(true).build()
-                    manager.notify(namespace, input.getInt("id"), notification); JSONObject.NULL
+                    val permitted = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                    if (!permitted || !manager.areNotificationsEnabled()) {
+                        if (!foreground) denied("系统通知权限未获允许或已关闭")
+                    } else {
+                        val channel = "plugin_${PluginJson.sha256(pkg.manifest.id.toByteArray()).take(16)}"
+                        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(channel, pkg.manifest.name, NotificationManager.IMPORTANCE_DEFAULT))
+                        val notification = NotificationCompat.Builder(app, channel).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(input.getString("title")).setContentText(input.getString("body")).setSubText(pkg.manifest.name).setAutoCancel(true).build()
+                        try { manager.notify(namespace, input.getInt("id"), notification) } catch (e: SecurityException) { if (!foreground) throw e }
+                    }
+                    JSONObject.NULL
                 }
                 "pages.register" -> {
                     val page = PluginPages.registry.register(pkg.manifest.id, input.getString("templateId"), input.getString("instanceId"), input.optString("title").takeIf { it.isNotBlank() }, input.optJSONObject("params") ?: JSONObject())
@@ -334,12 +406,23 @@ class NativeCapabilityHost internal constructor(
                 "navigation.back" -> { withContext(Dispatchers.Main) { interaction!!.back() }; JSONObject.NULL }
                 "navigation.url" -> {
                     val url = input.getString("url").toHttpUrlOrNull() ?: throw PluginException(PluginErrorCode.UNTRUSTED_URL, "无效网址")
-                    PluginNetworkPolicy(pkg.manifest.network).requireAllowed(url, "GET", "query", null)
-                    authorizeAction(JSONObject().put("url", url.toString()).put("purpose", "query"), flow, "打开网页", "${pkg.manifest.name} 请求打开此网站")
-                    withContext(Dispatchers.Main) { ensureActive(); dataGuard.requireNetwork(url); app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }; JSONObject.NULL
+                    val static = try { PluginNetworkPolicy(pkg.manifest.network).requireAllowed(url, "GET", "query", null); true } catch (_: PluginException) { false }
+                    val operation = if (static) null else PluginOperation(session, pkg.manifest, "host.effect", development = !pkg.official, packageDigest = pkg.digest, scopeStillActive = active)
+                    try {
+                        if (operation == null) authorizeAction(JSONObject().put("url", url.toString()).put("purpose", "query"), flow, "打开网页", "${pkg.manifest.name} 请求打开此网站")
+                        else PluginNetworkScopes.requireNavigation(operation, url)
+                        withContext(Dispatchers.Main) {
+                            ensureActive(); if (operation != null) PluginNetworkScopes.requireNavigation(operation, url)
+                            dataGuard.requireNetwork(url)
+                            app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }; JSONObject.NULL
+                    } finally { operation?.close() }
                 }
                 "runtime.cancel" -> { cancelEffects(PluginJson.strings(input.getJSONArray("effectIds"))); JSONObject.NULL }
                 "data.query" -> NativePluginRunner.invoke(app, pkg, session, "data.query", input, JSONObject().put("capabilities", capabilities()), active = active)
+                // Widgets never run plugin code: publish stores a bounded snapshot, render only lists what the host offers.
+                "widget.render" -> PluginWidgets.renderResult()
+                "widget.publish" -> PluginWidgets.publish(app, pkg.manifest, input, widgetProvenance)
                 else -> throw PluginException(PluginErrorCode.UNSUPPORTED, "未实现的宿主能力")
             }
         }
@@ -369,6 +452,11 @@ class NativeCapabilityHost internal constructor(
     }
     private suspend fun authorizeAction(request: JSONObject, flow: NativeFlow, title: String, summary: String) {
         val destination = request.getString("url").toHttpUrlOrNull() ?: denied("地址无效")
+        if (request.has("scopeGrant")) {
+            requireScopedDestination(request)
+            confirm(flow, title, "$summary\n接收网站：${PluginAuthScope.origin(destination)}\n请求：${request.optString("method", "GET")} ${destination.encodedPath}")
+            return
+        }
         PluginNetworkPolicy(pkg.manifest.network).requireAllowed(destination, request.optString("method", "GET"), request.getString("purpose"), request.optJSONObject("form"))
         if (foregroundGrant != null) {
             foregroundGrant.requireRequest(destination, request.optString("method", "GET"), request.getString("purpose"), request.optJSONObject("form"))
@@ -393,10 +481,20 @@ class NativeCapabilityHost internal constructor(
     }
     private suspend fun network(request: JSONObject, flow: NativeFlow): JSONObject {
         if (request.optString("purpose") == "mutation") authorizeAction(request, flow, "确认提交", "${pkg.manifest.name} 请求提交数据")
-        else authorizeDisclosure(request.getString("url"), flow)
+        else if (request.has("scopeGrant")) requireScopedDestination(request) else authorizeDisclosure(request.getString("url"), flow)
         return callHost("http", credentialRequest(request), request.optString("purpose") == "mutation", flow = flow) as JSONObject
     }
+    private fun requireScopedDestination(request: JSONObject) {
+        val operation = PluginOperation(session, pkg.manifest, "host.effect", development = !pkg.official, packageDigest = pkg.digest, scopeStillActive = active)
+        try {
+            val scope = PluginNetworkScopes.requireGrant(operation, request.getString("scopeGrant"))
+            val url = request.getString("url").toHttpUrlOrNull() ?: denied("地址无效")
+            scope.policy.requireAllowed(url, request.optString("method", "GET"), request.getString("purpose"), request.optJSONObject("form"))
+        } finally { operation.close() }
+    }
     private fun credentialRequest(request: JSONObject): JSONObject {
+        // New bindings must stay intact until PluginHost completes preflight and consumes OTP.
+        if (PluginCredentialBindings.v6(request) || request.has("credentials") || request.optJSONObject("bindings")?.has("body") == true) return request
         val handle = request.optString("credential")
         var values: JSONObject? = null
         if (handle.isNotBlank()) {
@@ -425,7 +523,8 @@ class NativeCapabilityHost internal constructor(
                     } },
                     sharedToken = if (shareToken) shared?.let { access -> { url -> access.tokenHeader(grant, url) } } else null,
                     sharedRequest = shared?.let { access -> { url, verb, purpose, form -> access.requireRequest(grant, url, verb, purpose, form) } }, dataGuard = dataGuard,
-                    requestGuard = foregroundGrant?.let { taskGrant -> { url, verb, purpose, form -> taskGrant.requireRequest(url, verb, purpose, form) } })
+                    requestGuard = foregroundGrant?.let { taskGrant -> { url, verb, purpose, form -> taskGrant.requireRequest(url, verb, purpose, form) } },
+                    credentialResolver = { handle -> operation.requireActive(); vault.consumeCredential(handle) })
                 val value = if (upload != null) host.upload(input, upload, field) else {
                     val response = host.call(method, input)
                     if (!response.getBoolean("ok")) { val error = response.getJSONObject("error"); throw PluginException(PluginErrorCode.valueOf(error.getString("code")), error.getString("message")) }
@@ -443,7 +542,20 @@ class NativeCapabilityHost internal constructor(
     }
     fun close() { operations.forEach(PluginOperation::close); operations.clear(); ioScope.cancel(); if (active()) PluginSessionCookies.save(app, pkg, session) }
     companion object {
+        internal suspend fun foregroundLocation(app: Context): JSONObject {
+            if (listOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION).none { ContextCompat.checkSelfPermission(app, it) == PackageManager.PERMISSION_GRANTED })
+                throw PluginException(PluginErrorCode.PERMISSION_DENIED, "定位权限未获允许，请打开任务授权定位后重试")
+            return try {
+                val location = withTimeout(20_000) { withContext(Dispatchers.Main) { currentPluginLocation(app) } }
+                JSONObject().put("latitude", location.latitude).put("longitude", location.longitude).put("accuracy", location.accuracy.toDouble()).put("timestamp", location.time)
+            } catch (e: TimeoutCancellationException) { throw PluginException(PluginErrorCode.NOT_OPEN, "定位超时，请开启定位后重试") }
+            catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw PluginException(PluginErrorCode.NOT_OPEN, "定位不可用，请开启定位后重试")
+            } catch (e: SecurityException) { throw PluginException(PluginErrorCode.PERMISSION_DENIED, "定位权限已失效，请重新授权") }
+            catch (e: Exception) { throw PluginException(PluginErrorCode.NOT_OPEN, "定位未完成，请开启定位后重试") }
+        }
         val PLATFORM = setOf("privacy.status", "privacy.revoke", "pages.register", "pages.open", "pages.close", "pages.unregister", "accounts.select", "accounts.remove", "services.discover", "services.call", "workflow.prepare", "workflow.step", "workflow.reconcile", "workflow.cancel", "workflow.list", "academic.study.snapshot", "academic.study.refresh", "academic.schedule.preview", "academic.schedule.confirm", "academic.session.authorize", "academic.session.request", "academic.session.revoke")
-        val IMPLEMENTED = setOf("userscript.interact", "userscript.action", "device.location.pick", "images.match", "images.puzzle", "browser.session.open", "browser.session.status", "browser.session.close", "userscript.configure", "records.upsert", "records.query", "ui.viewport", "ui.components", "ui.navigation", "network.request", "storage.get", "storage.set", "storage.remove", "auth.prompt", "credentials.find", "credentials.remove", "session.save", "session.restore", "session.clear", "files.pick", "files.create", "files.read", "files.write", "files.remove", "files.download", "files.upload", "files.open", "files.share", "device.clipboard.read", "device.clipboard.write", "device.haptic", "tasks.schedule", "tasks.cancel", "tasks.list", "notifications.post", "navigation.page", "navigation.back", "navigation.url", "runtime.cancel", "data.query", "userscript.status", "userscript.update", "userscript.rollback", "userscript.start", "userscript.control", "tasks.foreground.start", "tasks.foreground.stop", "tasks.foreground.list", "device.scan", "device.location", "device.photo")
+        val IMPLEMENTED = setOf("auth.service", "network.scope.authorize", "device.profile", "userscript.interact", "userscript.action", "device.location.pick", "images.match", "images.puzzle", "browser.session.open", "browser.session.status", "browser.session.close", "userscript.configure", "records.upsert", "records.query", "ui.viewport", "ui.components", "ui.navigation", "ui.date.pick", "ui.time.pick", "ui.datetime.pick", "ui.time.range.pick", "network.request", "storage.get", "storage.set", "storage.remove", "auth.prompt", "credentials.find", "credentials.remove", "session.save", "session.restore", "session.clear", "files.pick", "files.create", "files.read", "files.write", "files.remove", "files.download", "files.upload", "files.open", "files.share", "device.clipboard.read", "device.clipboard.write", "device.haptic", "tasks.schedule", "tasks.cancel", "tasks.list", "notifications.post", "navigation.page", "navigation.back", "navigation.url", "runtime.cancel", "data.query", "widget.render", "widget.publish", "userscript.status", "userscript.update", "userscript.rollback", "userscript.start", "userscript.control", "tasks.foreground.start", "tasks.foreground.stop", "tasks.foreground.list", "device.scan", "device.location", "device.photo")
     }
 }

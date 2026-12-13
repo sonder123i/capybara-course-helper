@@ -633,7 +633,7 @@ fun MainScreen(fragmentActivity: FragmentActivity) {
                                     "app.courses" -> com.tyust.course.ui.route.CourseListRoute(isActive = selectedPage == route)
                                     "app.schedule" -> com.tyust.course.ui.route.ScheduleRoute(isActive = selectedPage == route)
                                     "app.grab" -> com.tyust.course.ui.route.GrabProRoute()
-                                    "app.grades" -> com.tyust.course.ui.route.GradesRoute()
+                                    "app.grades" -> com.tyust.course.ui.route.GradesRoute(isActive = selectedPage == route)
                                     "app.settings" -> com.tyust.course.ui.route.SettingsRoute()
                                     "app.services" -> Box(Modifier.fillMaxSize().statusBarsPadding()) {
                                         com.tyust.course.academic.plugin.ExtensionCenterContent(onOpen = { openPage(it) })

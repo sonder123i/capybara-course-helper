@@ -32,6 +32,7 @@ import org.json.JSONObject
     fun pin(page: PluginPage) { if (pinned.size < 5) registry.customize(pinned + page.id) else replace = page }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Text("服务中心", style = MaterialTheme.typography.headlineSmall)
+        OptionalCampusRow(packages)
         Text("插件页面", style = MaterialTheme.typography.titleSmall)
         val pluginPages = pages.filter { it.pluginId != null }
         if (pluginPages.isEmpty()) Text("安装插件后可在这里打开页面，也可固定到主导航。", color = MaterialTheme.colorScheme.onSurfaceVariant)

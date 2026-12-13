@@ -53,7 +53,7 @@ internal class PluginPageLifetime(private val app: Context, private val pkg: Plu
     }
     fun close() {
         if (closed) return
-        closed = true; scope.cancel(); native?.close(); host.close(); session.retire(); interaction.close()
+        closed = true; scope.cancel(); native?.close(); host.close(); PluginServiceAccounts.releaseConsumerSession(session); interaction.close()
     }
 }
 
@@ -61,6 +61,7 @@ internal class PluginPageLifetime(private val app: Context, private val pkg: Plu
 internal class PageInteraction : NativePluginInteraction {
     var prompt by mutableStateOf<PagePrompt?>(null)
     var visualPrompt by mutableStateOf<PluginVisualPrompt?>(null)
+    var pickerPrompt by mutableStateOf<PluginPickerPrompt?>(null)
     var picker: CompletableDeferred<Uri?>? = null
     var permission: CompletableDeferred<Boolean>? = null
     var pluginName = ""
@@ -82,6 +83,7 @@ internal class PageInteraction : NativePluginInteraction {
     override suspend fun consent(title: String, message: String): String? = ask(PagePrompt(title, message, null, CompletableDeferred(), NativePluginInteraction.CONSENT_CHOICES, directChoices = true))?.optString("choice")
     override suspend fun choose(title: String, choices: List<Pair<String, String>>): String? = ask(PagePrompt(title, "请选择此功能使用的服务。", null, CompletableDeferred(), choices))?.optString("choice")
     override suspend fun confirm(title: String, message: String) = ask(PagePrompt(title, message, null, CompletableDeferred())) != null
+    override suspend fun scopeConsent(title: String, message: String) = ask(PagePrompt(title, message, null, CompletableDeferred(), scopeConsent = true)) != null
     override suspend fun authenticate(challenge: JSONObject, image: File?) = ask(PagePrompt(challenge.getString("title"), "由 $pluginName 发起，凭据仅用于该插件的服务。", challenge, CompletableDeferred(), image = image))
     override suspend fun pick(types: Array<String>): Uri? = gate.withLock {
         val launch = launchFile ?: throw PluginException(PluginErrorCode.CANCELLED, "页面暂不可交互，请重试")
@@ -108,5 +110,11 @@ internal class PageInteraction : NativePluginInteraction {
     }
     override fun back() { goBack?.invoke() }
     override fun haptic() { hapticAction?.invoke() }
-    fun close() { closed = true; prompt?.result?.cancel(); visualPrompt?.result?.cancel(); visualPrompt = null; picker?.cancel(); permission?.cancel(); deviceResult?.cancel(); prompt = null }
+    override suspend fun picker(kind: String, input: JSONObject): JSONObject? = gate.withLock {
+        if (closed) throw CancellationException("Page closed")
+        val request = PluginPickerPrompt(kind, input)
+        pickerPrompt = request
+        try { request.result.await() } finally { request.result.cancel(); if (pickerPrompt === request) pickerPrompt = null }
+    }
+    fun close() { closed = true; prompt?.result?.cancel(); visualPrompt?.result?.cancel(); visualPrompt = null; pickerPrompt?.result?.cancel(); pickerPrompt = null; picker?.cancel(); permission?.cancel(); deviceResult?.cancel(); prompt = null }
 }

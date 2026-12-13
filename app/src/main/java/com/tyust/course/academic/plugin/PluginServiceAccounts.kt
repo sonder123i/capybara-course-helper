@@ -13,7 +13,13 @@ class PluginServiceAccounts(private val app: Context) {
     private val prefs = app.getSharedPreferences("plugin-service-accounts", Context.MODE_PRIVATE)
     private fun generation(pluginId: String) = prefs.getLong("generation:$pluginId", 0)
     private fun advance(pluginId: String) {
+        stableSessions.entries.filter { it.key.startsWith("$pluginId\u0000") }.forEach { (key, session) ->
+            NativePluginVault(app, PluginStorageScope.session(session, pluginId, key.endsWith("\u0000true"))).clearEphemeral()
+            PluginHost.clearTemporaryState(session); session.retire(); stableSessions.remove(key)
+        }
+        PluginNetworkScopes.revokePlugin(pluginId)
         check(prefs.edit().putLong("generation:$pluginId", generation(pluginId) + 1).commit())
+        com.tyust.course.academic.plugin.widget.WidgetSnapshotStore.clearPlugin(app, pluginId)
         PluginForegroundWork.stopPlugin(pluginId, "interrupted")
         PluginLegacyWebSessions.revoke(pluginId)
         PluginEmbeddedBrowser.revoke(pluginId)
@@ -37,7 +43,9 @@ class PluginServiceAccounts(private val app: Context) {
         }
         check(prefs.edit().putString("accounts:${key(pkg.manifest.id, serverId)}", JSONArray(items).toString()).putString("selected:${key(pkg.manifest.id, serverId)}", id).commit())
         advance(pkg.manifest.id)
-        revision.value++; id
+        revision.value++
+        com.tyust.course.academic.plugin.widget.PluginWidgets.availabilityChanged(app, pkg.manifest.id)
+        id
     }
     fun namespace(pluginId: String, serverId: String, accountId: String, development: Boolean) = "service\u0000$pluginId\u0000$serverId\u0000$accountId\u0000$development"
     fun profile(pkg: PluginPackage, serverId: String, accountId: String = selected(pkg.manifest.id, serverId)): String = synchronized(lock) {
@@ -50,8 +58,11 @@ class PluginServiceAccounts(private val app: Context) {
     fun session(pkg: PluginPackage, serverId: String): AcademicSession = synchronized(lock) {
         val base = server(pkg, serverId).getString("origin")
         val account = selected(pkg.manifest.id, serverId)
+        val stableKey = listOf(pkg.manifest.id, pkg.digest, serverId, account, !pkg.official).joinToString("\u0000")
+        if (pkg.manifest.usesProtectedServices) stableSessions[stableKey]?.takeIf { current(pkg, it) }?.let { return@synchronized it }
         AcademicSession(AcademicSessionKey("service:${pkg.manifest.id}:$serverId", account), base).also {
             sessions[it] = generation(pkg.manifest.id)
+            if (pkg.manifest.usesProtectedServices) stableSessions[stableKey] = it
             val scope = PluginStorageScope.session(it, pkg.manifest.id, !pkg.official)
             check(prefs.edit().putStringSet("scopes:${pkg.manifest.id}", prefs.getStringSet("scopes:${pkg.manifest.id}", emptySet()).orEmpty() + scope).commit())
             PluginSessionCookies.restore(app, pkg, it)
@@ -67,6 +78,7 @@ class PluginServiceAccounts(private val app: Context) {
         server(pkg, serverId)
         if (accountId != "default" && accountId != selected(pkg.manifest.id, serverId) && accounts(pkg.manifest.id, serverId).none { it.getString("id") == accountId }) throw PluginException(PluginErrorCode.PERMISSION_DENIED, "服务账号不存在")
         advance(pkg.manifest.id)
+        PluginSchoolNetworkConsent.removeAccount(app, pkg.manifest.id, serverId, accountId)
         val legacyScope = "service:${pkg.manifest.id}:$serverId\u0000$accountId\u0000${pkg.manifest.id}\u0000${!pkg.official}"
         for (scope in listOf(legacyScope, legacyScope + "\u0000" + server(pkg, serverId).getString("origin"))) {
             NativePluginVault(app, scope).clear(); NativePluginFiles(app, scope).clear(); NativePluginRecords.clear(app, scope)
@@ -79,6 +91,7 @@ class PluginServiceAccounts(private val app: Context) {
         PluginLegacyWebSessions.retire(app, profiles)
         PluginEmbeddedBrowser.retire(app, profiles)
         revision.value++
+        com.tyust.course.academic.plugin.widget.PluginWidgets.availabilityChanged(app, pkg.manifest.id)
     }
     /** Recheck after confirmation; never clear a newly selected account from a stale page. */
     fun clearCurrent(pkg: PluginPackage, serverId: String, expectedAccount: String) = synchronized(lock) {
@@ -87,6 +100,7 @@ class PluginServiceAccounts(private val app: Context) {
     }
     fun clearPlugin(pkg: PluginPackage) = synchronized(lock) {
         advance(pkg.manifest.id)
+        PluginSchoolNetworkConsent.revoke(app, pkg.manifest.id)
         val trackedScopes = prefs.getStringSet("scopes:${pkg.manifest.id}", emptySet()).orEmpty()
         for (scope in trackedScopes) {
             NativePluginVault(app, scope).clear(); NativePluginFiles(app, scope).clear(); NativePluginRecords.clear(app, scope)
@@ -111,6 +125,7 @@ class PluginServiceAccounts(private val app: Context) {
         PluginLegacyWebSessions.retire(app, profiles)
         PluginEmbeddedBrowser.retire(app, profiles)
         revision.value++
+        com.tyust.course.academic.plugin.widget.PluginWidgets.availabilityChanged(app, pkg.manifest.id)
     }
     fun cleanRetiredProfiles() {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
@@ -127,5 +142,14 @@ class PluginServiceAccounts(private val app: Context) {
             check(prefs.edit().putStringSet("retiredProfiles", remaining).commit())
         }
     }
-    companion object { internal val lock = Any(); private val sessions = java.util.WeakHashMap<AcademicSession, Long>(); val revision = MutableStateFlow(0L) }
+    companion object {
+        internal val lock = Any()
+        private val sessions = java.util.WeakHashMap<AcademicSession, Long>()
+        private val stableSessions = mutableMapOf<String, AcademicSession>()
+        val revision = MutableStateFlow(0L)
+        /** Consumers release only their own sessions. Stable service identities belong to this registry. */
+        internal fun releaseConsumerSession(session: AcademicSession) = synchronized(lock) {
+            if (stableSessions.values.none { it === session }) session.retire()
+        }
+    }
 }

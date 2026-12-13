@@ -64,6 +64,42 @@ class PluginConnectFallbackLifecycleTest {
     }
 
     @Test
+    fun `timeout between connection attempts reports cancellation`() {
+        val sockets = DelayedFailureSocketFactory(0)
+        val client = failingClient(sockets, callTimeoutMillis = 5_000)
+        val nativeCall = AtomicReference<Call>()
+        val listener = object : EventListener() {
+            override fun callStart(call: Call) {
+                nativeCall.set(call)
+            }
+
+            override fun callFailed(call: Call, ioe: IOException) {
+                // The native timeout has exited before callFailed. Exhaust the shared budget
+                // here so the wrapper, rather than the native watchdog, detects the timeout.
+                val deadline = call.timeout().deadlineNanoTime()
+                val wait = CountDownLatch(1)
+                while (true) {
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0) break
+                    wait.await(remaining, TimeUnit.NANOSECONDS)
+                }
+            }
+        }
+        try {
+            val call = fallbackCall(client, listener)
+            call.timeout().timeout(500, TimeUnit.MILLISECONDS)
+
+            assertThrows(InterruptedIOException::class.java) { call.execute() }
+
+            assertFalse("The completed native call must not supply cancellation", nativeCall.get().isCanceled())
+            assertEquals("An expired budget must prevent the next connection", 1, sockets.connects.get())
+            assertTrue("A call timeout must report cancellation", call.isCanceled())
+        } finally {
+            closeClient(client)
+        }
+    }
+
+    @Test
     fun `timeout returns the persistent configuration object`() {
         val sockets = DelayedFailureSocketFactory(0)
         val client = failingClient(sockets, callTimeoutMillis = 5_000)
@@ -301,18 +337,26 @@ class PluginConnectFallbackLifecycleTest {
     private fun assertConnectionBudget(callTimeoutMillis: Long, configure: (Call) -> Unit) {
         val sockets = DelayedFailureSocketFactory(300)
         val client = failingClient(sockets, callTimeoutMillis)
+        val deadlines = mutableListOf<Long>()
+        val remainingBudgets = mutableListOf<Long>()
+        val listener = object : EventListener() {
+            override fun callStart(call: Call) {
+                assertTrue("Each native attempt must carry the shared deadline", call.timeout().hasDeadline())
+                deadlines += call.timeout().deadlineNanoTime()
+                remainingBudgets += call.timeout().deadlineNanoTime() - System.nanoTime()
+            }
+        }
         try {
-            val call = fallbackCall(client)
+            val call = fallbackCall(client, listener)
             configure(call)
-            val start = System.nanoTime()
-
-            assertThrows(IOException::class.java) { call.execute() }
-
-            val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-            assertTrue(
-                "A 500ms call budget took ${elapsedMillis}ms across ${sockets.connects.get()} attempts",
-                elapsedMillis < 950,
-            )
+            assertEquals(TimeUnit.MILLISECONDS.toNanos(500), call.timeout().timeoutNanos())
+            assertThrows(InterruptedIOException::class.java) { call.execute() }
+            // Assert the actual deadlines rather than wall time after the CI scheduler
+            // resumes this thread. A new 500ms budget per fallback must still fail.
+            assertTrue("No native attempt was observed", deadlines.isNotEmpty())
+            assertEquals("Fallback attempts reset the call deadline", 1, deadlines.toSet().size)
+            assertTrue("A native attempt received more than the configured budget",
+                remainingBudgets.all { it <= TimeUnit.MILLISECONDS.toNanos(500) })
             assertTrue(
                 "The 500ms budget allowed too many 300ms connections",
                 sockets.connects.get() in 1..2,

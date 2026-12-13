@@ -26,12 +26,17 @@
     "ui.reduce": "UiResult",
     "task.run": "TaskResult",
     "data.query": "DataResult",
+    "widget.publish": "WidgetPublishReceipt",
     "command.run": "CommandResult",
     "services.invoke": "ServiceResult",
     "workflow.prepare": "WorkflowPlan",
     "workflow.step": "WorkflowReceipt",
     "workflow.reconcile": "WorkflowReconciliation",
-    "workflow.cancel": "WorkflowCancellation"
+    "workflow.cancel": "WorkflowCancellation",
+    "serviceAuth.start": "ServiceAuthState",
+    "serviceAuth.resume": "ServiceAuthState",
+    "serviceAuth.validate": "ServiceAuthState",
+    "serviceAuth.logout": "ServiceAuthState"
   },
   "$defs": {
     "Error": {
@@ -1818,6 +1823,23 @@
       ],
       "additionalProperties": false
     },
+    "WidgetPublishReceipt": {
+      "type": "object",
+      "properties": {
+        "published": {
+          "type": "boolean"
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "published",
+        "at"
+      ],
+      "additionalProperties": false
+    },
     "UiNode": {
       "anyOf": [
         {
@@ -3550,6 +3572,1141 @@
       ],
       "additionalProperties": false
     },
+    "ServiceAuthState": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "scope_required",
+            "otp_required",
+            "ready",
+            "official_required",
+            "signed_out"
+          ]
+        },
+        "continuationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scopes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "origin": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "pathPrefix": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^/"
+              },
+              "methods": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "GET",
+                    "POST",
+                    "PUT",
+                    "HEAD"
+                  ]
+                }
+              },
+              "purposes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "query",
+                    "auth",
+                    "mutation"
+                  ]
+                }
+              },
+              "requiredQuery": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "requiredForm": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
+              },
+              "userAgent": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "authHeader": {
+                "const": "X-Token"
+              }
+            },
+            "required": [
+              "origin",
+              "pathPrefix",
+              "methods",
+              "purposes"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "expiresInSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "officialUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "ServiceAuthInvocation": {
+      "type": "object",
+      "properties": {
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "credential": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "continuationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "scopeGrant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "serverId",
+        "tenantId"
+      ],
+      "additionalProperties": false
+    },
+    "HttpRequest": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "method": {
+          "enum": [
+            "GET",
+            "POST"
+          ]
+        },
+        "purpose": {
+          "enum": [
+            "query",
+            "auth",
+            "mutation"
+          ]
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "description": "v5 private service operations additionally allow only SessionToken, sessionTokenKey, CpdailyClientType, tenantId, AmpCookies, TGC, CaspCookies; bounded printable ASCII."
+        },
+        "form": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 262144
+        },
+        "charset": {
+          "enum": [
+            "UTF-8",
+            "GBK",
+            "GB2312",
+            "GB18030"
+          ]
+        },
+        "responseType": {
+          "enum": [
+            "text",
+            "base64"
+          ]
+        },
+        "followRedirects": {
+          "type": "boolean"
+        },
+        "omitCookies": {
+          "type": "boolean"
+        },
+        "scopeGrant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "credentials": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 8,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "credential": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "bindings": {
+          "type": "object",
+          "properties": {
+            "form": {
+              "type": "object",
+              "maxProperties": 24,
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "transform": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "publicKeySpkiBase64": {
+                                "type": "string",
+                                "maxLength": 16384
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "publicKeySpkiBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "modulus": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "exponent": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "encoding": {
+                                "enum": [
+                                  "base64",
+                                  "hex"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "modulus",
+                              "exponent",
+                              "encoding"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-cbc"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              "ivBase64": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "prefix": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64",
+                              "ivBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-ecb"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "digest"
+                              },
+                              "algorithm": {
+                                "enum": [
+                                  "SHA-256",
+                                  "MD5"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "algorithm"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "base64"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "text"
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "headers": {
+              "type": "object",
+              "maxProperties": 24,
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "transform": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "publicKeySpkiBase64": {
+                                "type": "string",
+                                "maxLength": 16384
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "publicKeySpkiBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "modulus": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "exponent": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "encoding": {
+                                "enum": [
+                                  "base64",
+                                  "hex"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "modulus",
+                              "exponent",
+                              "encoding"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-cbc"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              "ivBase64": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "prefix": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64",
+                              "ivBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-ecb"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "digest"
+                              },
+                              "algorithm": {
+                                "enum": [
+                                  "SHA-256",
+                                  "MD5"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "algorithm"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "base64"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "text"
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "body": {
+              "type": "object",
+              "maxProperties": 24,
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "transform": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "publicKeySpkiBase64": {
+                                "type": "string",
+                                "maxLength": 16384
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "publicKeySpkiBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "modulus": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "exponent": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "encoding": {
+                                "enum": [
+                                  "base64",
+                                  "hex"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "modulus",
+                              "exponent",
+                              "encoding"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-cbc"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              "ivBase64": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "prefix": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64",
+                              "ivBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-ecb"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "digest"
+                              },
+                              "algorithm": {
+                                "enum": [
+                                  "SHA-256",
+                                  "MD5"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "algorithm"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "base64"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "text"
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "encoding": {
+                        "enum": [
+                          "base64",
+                          "tc2"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 24,
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "key": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "from": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "from"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "key": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "value": {}
+                              },
+                              "required": [
+                                "key",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "transform": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "publicKeySpkiBase64": {
+                                "type": "string",
+                                "maxLength": 16384
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "publicKeySpkiBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "modulus": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "exponent": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "encoding": {
+                                "enum": [
+                                  "base64",
+                                  "hex"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "modulus",
+                              "exponent",
+                              "encoding"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-cbc"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              "ivBase64": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "prefix": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64",
+                              "ivBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-ecb"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "digest"
+                              },
+                              "algorithm": {
+                                "enum": [
+                                  "SHA-256",
+                                  "MD5"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "algorithm"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "base64"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "text"
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "encoding": {
+                        "enum": [
+                          "base64",
+                          "tc2"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "fields"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "query": {
+              "type": "object",
+              "maxProperties": 24,
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "transform": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "publicKeySpkiBase64": {
+                                "type": "string",
+                                "maxLength": 16384
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "publicKeySpkiBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "rsa-pkcs1"
+                              },
+                              "modulus": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "exponent": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "encoding": {
+                                "enum": [
+                                  "base64",
+                                  "hex"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "modulus",
+                              "exponent",
+                              "encoding"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-cbc"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              },
+                              "ivBase64": {
+                                "type": "string",
+                                "maxLength": 32
+                              },
+                              "prefix": {
+                                "type": "string",
+                                "maxLength": 4096
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64",
+                              "ivBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "aes-ecb"
+                              },
+                              "keyBase64": {
+                                "type": "string",
+                                "maxLength": 64
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "keyBase64"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "digest"
+                              },
+                              "algorithm": {
+                                "enum": [
+                                  "SHA-256",
+                                  "MD5"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "algorithm"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "base64"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "const": "text"
+                              },
+                              "trim": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "url",
+        "purpose"
+      ],
+      "additionalProperties": false
+    },
     "CommandResult": {
       "type": "object",
       "properties": {
@@ -4515,6 +5672,42 @@
         }
       ]
     },
+    "widget.publish": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "data": {
+              "$ref": "#/$defs/WidgetPublishReceipt"
+            }
+          },
+          "required": [
+            "ok",
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "required": [
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "command.run": {
       "anyOf": [
         {
@@ -4705,6 +5898,150 @@
             },
             "data": {
               "$ref": "#/$defs/WorkflowCancellation"
+            }
+          },
+          "required": [
+            "ok",
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "required": [
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "serviceAuth.start": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "data": {
+              "$ref": "#/$defs/ServiceAuthState"
+            }
+          },
+          "required": [
+            "ok",
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "required": [
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "serviceAuth.resume": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "data": {
+              "$ref": "#/$defs/ServiceAuthState"
+            }
+          },
+          "required": [
+            "ok",
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "required": [
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "serviceAuth.validate": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "data": {
+              "$ref": "#/$defs/ServiceAuthState"
+            }
+          },
+          "required": [
+            "ok",
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/Error"
+            }
+          },
+          "required": [
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "serviceAuth.logout": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "data": {
+              "$ref": "#/$defs/ServiceAuthState"
             }
           },
           "required": [

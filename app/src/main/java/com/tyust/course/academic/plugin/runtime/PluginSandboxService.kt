@@ -55,7 +55,7 @@ class PluginSandboxService : Service() {
         }
         stage("engine_initializing")
         val start = android.os.SystemClock.elapsedRealtime()
-        val jsBudgetMillis = if (request.getString("operation").startsWith("auth."))
+        val jsBudgetMillis = if (request.getString("operation").substringBefore('.') in setOf("auth", "serviceAuth"))
             PluginLimits.AUTH_JS_MILLIS else PluginLimits.JS_MILLIS
         PluginQuickJs.withEngine(jsBudgetMillis) { engine ->
             android.util.Log.i("PluginSandbox", "phase=engine_ready elapsedMs=${android.os.SystemClock.elapsedRealtime() - start}")
