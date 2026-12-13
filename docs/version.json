@@ -2,7 +2,6 @@
   "versionCode": 20100,
   "versionName": "2.1.0",
   "releaseNotes": "考试页支持手动添加考试，也能在本机修改教务同步的考试。\n成绩和考试页可离线查看上次同步的数据，并显示同步时间。\n新增今日课程网格组件。今日校园可按需启用，学习通仍需自行导入。",
-  "downloadUrl": "https://gitee.com/sonder123i/capybara-course-helper/releases/download/v2.1.0/capybara-2.1.0-arm64.apk",
-  "mirrorUrl": "https://github.com/sonder123i/capybara-course-helper/releases/download/v2.1.0/app-arm64-v8a-release.apk",
+  "downloadUrl": "https://github.com/sonder123i/capybara-course-helper/releases/download/v2.1.0/app-arm64-v8a-release.apk",
   "forceUpdate": false
 }
